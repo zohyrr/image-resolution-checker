@@ -1,20 +1,5 @@
-# Python
 __pycache__/
-*.py[cod]
-*.egg-info/
-venv/
-.venv/
-env/
-
-# 打包产物
 build/
 dist/
-*.spec
-*.exe
-*.log
+*.pyc
 
-# 编辑器
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db

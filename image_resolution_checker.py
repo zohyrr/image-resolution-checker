@@ -14,9 +14,11 @@ import os
 import sys
 import csv
 import math
+import re
 import struct
 import threading
 import queue
+import webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from datetime import datetime
@@ -29,6 +31,12 @@ try:
 except Exception:
     HAS_PIL = False
     ImageTk = None
+
+# ---------------------------------------------------------------- 资源路径（兼容 PyInstaller 单文件打包）
+def resource_path(rel):
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, rel)
+
 
 # ---------------------------------------------------------------- 常量
 IMAGE_EXTS = {
@@ -92,6 +100,28 @@ def resize_preview(im, size, resample=None):
     a = im.getchannel("A").resize(size, rs)
     r, g, b = rgb.split()
     return Image.merge("RGBA", (r, g, b, a))
+
+def checker_tile(cell, light, dark):
+    """生成 2×2 格的棋盘格贴片（cell 像素一格）。"""
+    tile = Image.new("RGB", (cell * 2, cell * 2), light)
+    d = ImageDraw.Draw(tile)
+    d.rectangle([cell, 0, cell * 2 - 1, cell - 1], fill=dark)
+    d.rectangle([0, cell, cell - 1, cell * 2 - 1], fill=dark)
+    return tile
+
+
+def checker_board(size, cell, light, dark):
+    """按尺寸平铺棋盘格底板。"""
+    w, h = size
+    tile = checker_tile(cell, light, dark)
+    board = Image.new("RGB", size)
+    row = Image.new("RGB", (w, cell * 2))
+    for x in range(0, w, cell * 2):
+        row.paste(tile, (x, 0))
+    for y in range(0, h, cell * 2):
+        board.paste(row, (0, y))
+    return board
+
 
 COLUMNS = [
     ("idx",   "序号",    56,  "e", "int"),
@@ -323,26 +353,26 @@ class PreviewWindow:
                            command=self.on_mode, bg="#2f333b", fg="#e6e9ef",
                            selectcolor="#454c59", activebackground="#2f333b",
                            activeforeground="#ffffff", highlightthickness=0,
-                           bd=0, font=("Microsoft YaHei UI", 9)).pack(
+                           bd=0, font=ui_font(9)).pack(
                                side="left", padx=(10, 0), pady=6)
         tk.Frame(bar, bg="#454c59", width=1).pack(side="left", fill="y", padx=10, pady=6)
         for text, cmd in (("适应窗口", self.fit), ("1:1", self.zoom_100)):
             tk.Button(bar, text=text, command=cmd, bg="#3d434e", fg="#e6e9ef",
                       activebackground="#4a5160", activeforeground="#ffffff",
                       bd=0, padx=10, pady=3, cursor="hand2",
-                      font=("Microsoft YaHei UI", 9)).pack(side="left", padx=3, pady=6)
+                      font=ui_font(9)).pack(side="left", padx=3, pady=6)
 
         # 右上角只保留「全屏」——最小化/关闭系统标题栏已有，重复没意义。
         # 全屏时标题栏会隐藏，此时才补出一个关闭按钮（见 toggle_fullscreen）。
         self.btn_full = tk.Button(bar, text="全屏", command=self.toggle_fullscreen,
                                   bg="#3d434e", fg="#e6e9ef", activebackground="#4a5160",
                                   activeforeground="#ffffff", bd=0, padx=10, pady=3,
-                                  cursor="hand2", font=("Microsoft YaHei UI", 9))
+                                  cursor="hand2", font=ui_font(9))
         self.btn_full.pack(side="right", padx=(3, 8), pady=6)
         self.btn_close = tk.Button(bar, text="✕", command=self.close, bg="#3d434e",
                                    fg="#e6e9ef", activebackground="#c0392b",
                                    activeforeground="#ffffff", bd=0, width=3, pady=3,
-                                   cursor="hand2", font=("Microsoft YaHei UI", 9))
+                                   cursor="hand2", font=ui_font(9))
 
         # ---- 画布
         self.canvas = tk.Canvas(self.win, bg="#1b1e23", highlightthickness=0, bd=0)
@@ -507,18 +537,7 @@ class PreviewWindow:
         """
         b = self._board_cache.get(size)
         if b is None:
-            w, h = size
-            c = self.CHECKER
-            tile = Image.new("RGB", (c * 2, c * 2), (74, 78, 86))
-            td = ImageDraw.Draw(tile)
-            td.rectangle([c, 0, c * 2 - 1, c - 1], fill=(60, 64, 71))
-            td.rectangle([0, c, c - 1, c * 2 - 1], fill=(60, 64, 71))
-            b = Image.new("RGB", size)
-            row = Image.new("RGB", (w, c * 2))
-            for x in range(0, w, c * 2):
-                row.paste(tile, (x, 0))
-            for y in range(0, h, c * 2):
-                b.paste(row, (0, y))
+            b = checker_board(size, self.CHECKER, (74, 78, 86), (60, 64, 71))
             if len(self._board_cache) > 3:
                 self._board_cache.pop(next(iter(self._board_cache)))
             self._board_cache[size] = b
@@ -528,15 +547,7 @@ class PreviewWindow:
         cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
         if cw < 2 or ch < 2:
             return
-        c = self.CHECKER
-        tile = Image.new("RGB", (c * 2, c * 2), (74, 78, 86))
-        td = ImageDraw.Draw(tile)
-        td.rectangle([c, 0, c * 2 - 1, c - 1], fill=(60, 64, 71))
-        td.rectangle([0, c, c - 1, c * 2 - 1], fill=(60, 64, 71))
-        board = Image.new("RGB", (cw, ch))
-        for y in range(0, ch, c * 2):
-            for x in range(0, cw, c * 2):
-                board.paste(tile, (x, y))
+        board = checker_board((cw, ch), self.CHECKER, (74, 78, 86), (60, 64, 71))
         self._bg_photo = ImageTk.PhotoImage(board)
         self.canvas.itemconfigure(self.bg_item, image=self._bg_photo)
         self.canvas.coords(self.bg_item, 0, 0)
@@ -665,6 +676,383 @@ class PreviewWindow:
         self._cache = {"rect": (x0, y0, x1, y1), "scale": s, "mode": mode, "fast": fast}
 
 
+# ---------------------------------------------------------------- 单图分辨率修改窗口
+class ResizeWindow:
+    """单图分辨率修改（UI 参照 qiuwowo.com/tools/image-resizer）。
+
+    选择一张图 → 设定目标宽/高（可锁等比、可点快捷比例）→ 选导出格式与质量 → 另存导出。
+    原图永不被覆盖。
+    """
+
+    QUICK = (0.25, 0.50, 0.75, 1.50, 2.00)
+    PREVIEW_BOX = (320, 150)
+
+    def __init__(self, master, path=None):
+        self.master = master
+        self.src = None
+        self.src_w = self.src_h = 0
+        self.src_bytes = 0
+        self.src_path = ""
+        self.lock_ratio = True
+        self._updating = False
+        self._est_job = None
+        self._prev_photo = None
+
+        self.win = tk.Toplevel(master)
+        self.win.title("图片分辨率修改")
+        self.win.configure(bg="#f4f6f9")
+        self.win.geometry("560x660")
+        self.win.minsize(520, 600)
+
+        # ---- 图片选择区
+        top = ttk.Frame(self.win, padding=(14, 12, 14, 6))
+        top.pack(fill="x")
+        ttk.Button(top, text="选择图片…", command=self.choose_image).pack(side="left")
+        self.info_var = tk.StringVar(value="未选择图片")
+        ttk.Label(top, textvariable=self.info_var, foreground="#5a6472").pack(side="left", padx=10)
+
+        # ---- 缩略预览
+        self.prev_canvas = tk.Canvas(self.win, height=self.PREVIEW_BOX[1], bg="#eef1f5",
+                                     highlightthickness=1, highlightbackground="#d5dbe3")
+        self.prev_canvas.pack(fill="x", padx=14, pady=(4, 0))
+
+        # ---- 尺寸调整设置
+        f1 = ttk.LabelFrame(self.win, text="尺寸调整设置", padding=(12, 8))
+        f1.pack(fill="x", padx=14, pady=(10, 6))
+        row = ttk.Frame(f1)
+        row.pack(fill="x", pady=4)
+        ttk.Label(row, text="宽度 (px):", width=10).pack(side="left")
+        self.w_var = tk.StringVar(value="0")
+        ttk.Entry(row, textvariable=self.w_var, width=10).pack(side="left", padx=(0, 12))
+        self.lock_btn = ttk.Button(row, text="🔗 等比锁定", command=self.toggle_lock, width=12)
+        self.lock_btn.pack(side="left", padx=8)
+        ttk.Label(row, text="高度 (px):").pack(side="left")
+        self.h_var = tk.StringVar(value="0")
+        ttk.Entry(row, textvariable=self.h_var, width=10).pack(side="left", padx=(4, 0))
+
+        qrow = ttk.Frame(f1)
+        qrow.pack(fill="x", pady=(8, 2))
+        ttk.Label(qrow, text="快捷缩放比例:").pack(side="left")
+        for p in self.QUICK:
+            ttk.Button(qrow, text=f"{int(p * 100)}%", width=6,
+                       command=lambda p=p: self.apply_quick(p)).pack(side="left", padx=3)
+
+        # ---- 导出设置
+        f2 = ttk.LabelFrame(self.win, text="导出设置", padding=(12, 8))
+        f2.pack(fill="x", padx=14, pady=6)
+        self.fmt_var = tk.StringVar(value="JPG")
+        rrow = ttk.Frame(f2)
+        rrow.pack(fill="x")
+        for fmt in ("JPG", "PNG", "WebP"):
+            ttk.Radiobutton(rrow, text=fmt, value=fmt, variable=self.fmt_var,
+                            command=self.on_fmt_changed).pack(side="left", padx=8)
+        ttk.Label(f2, text="注：JPG 格式不支持透明背景，透明部分将被填充为白色。",
+                  foreground="#8a94a6").pack(anchor="w", pady=(4, 0))
+
+        qrow2 = ttk.Frame(f2)
+        qrow2.pack(fill="x", pady=(6, 0))
+        ttk.Label(qrow2, text="质量控制:").pack(side="left")
+        self.quality_var = tk.IntVar(value=80)
+        self.quality_scale = ttk.Scale(qrow2, from_=10, to=100, variable=self.quality_var,
+                                       command=lambda _v: self.on_quality())
+        self.quality_scale.pack(side="left", fill="x", expand=True, padx=8)
+        self.quality_label = ttk.Label(qrow2, text="80%", width=6)
+        self.quality_label.pack(side="left")
+
+        # ---- 处理后预计信息
+        f3 = ttk.LabelFrame(self.win, text="处理后预计信息", padding=(12, 8))
+        f3.pack(fill="x", padx=14, pady=6)
+        self.result_var = tk.StringVar(value="—")
+        ttk.Label(f3, textvariable=self.result_var, font=("Consolas", 10)).pack(anchor="w")
+
+        self.export_btn = ttk.Button(self.win, text="导出处理后的图片",
+                                     command=self.export_image, state="disabled")
+        self.export_btn.pack(fill="x", padx=14, pady=(10, 14), ipady=6)
+
+        self.w_var.trace_add("write", lambda *_: self.on_size_changed("w"))
+        self.h_var.trace_add("write", lambda *_: self.on_size_changed("h"))
+        self.fmt_var.trace_add("write", lambda *_: self.schedule_estimate())
+        self.quality_var.trace_add("write", lambda *_: self.schedule_estimate())
+
+        if path:
+            self.load_image(path)
+
+    # ---------- 图片载入
+    def choose_image(self):
+        init = os.path.dirname(self.src_path) if self.src_path else os.path.expanduser("~")
+        path = filedialog.askopenfilename(
+            title="选择图片", initialdir=init,
+            filetypes=[("图片文件", " ".join("*" + e for e in sorted(IMAGE_EXTS))),
+                       ("所有文件", "*.*")])
+        if path:
+            self.load_image(path)
+
+    def load_image(self, path):
+        if not HAS_PIL:
+            messagebox.showwarning("缺少 Pillow", "缩放功能需要 Pillow，请先安装。", parent=self.win)
+            return
+        try:
+            with Image.open(path) as im:
+                im.seek(0)
+                self.src = im.convert("RGBA")
+            self.src_path = path
+            self.src_w, self.src_h = self.src.size
+            self.src_bytes = os.path.getsize(path)
+            self._updating = True
+            self.w_var.set(str(self.src_w))
+            self.h_var.set(str(self.src_h))
+            self._updating = False
+            self.info_var.set(
+                f"{os.path.basename(path)}    原尺寸 {self.src_w} × {self.src_h} px"
+                f"    原大小 {human_size(self.src_bytes)}")
+            self.export_btn.configure(state="normal")
+            self.schedule_estimate()
+        except Exception as e:
+            messagebox.showerror("无法读取图片", f"{type(e).__name__}: {e}", parent=self.win)
+
+    # ---------- 尺寸联动
+    def toggle_lock(self):
+        self.lock_ratio = not self.lock_ratio
+        self.lock_btn.configure(text="🔗 等比锁定" if self.lock_ratio else "🔓 自由拉伸")
+        if self.lock_ratio and self.src is not None:
+            w = self._parse(self.w_var.get()) or self.src_w
+            self._updating = True
+            self.h_var.set(str(max(1, round(w * self.src_h / self.src_w))))
+            self._updating = False
+            self.schedule_estimate()
+
+    @staticmethod
+    def _parse(v):
+        try:
+            n = int(str(v).strip())
+            return n if n > 0 else None
+        except ValueError:
+            return None
+
+    def on_size_changed(self, which):
+        if self._updating or self.src is None:
+            return
+        w = self._parse(self.w_var.get())
+        h = self._parse(self.h_var.get())
+        if w is None or h is None:
+            return
+        if self.lock_ratio:
+            self._updating = True
+            if which == "w":
+                self.h_var.set(str(max(1, round(w * self.src_h / self.src_w))))
+            else:
+                self.w_var.set(str(max(1, round(h * self.src_w / self.src_h))))
+            self._updating = False
+        self.schedule_estimate()
+
+    def apply_quick(self, p):
+        if self.src is None:
+            return
+        self._updating = True
+        self.w_var.set(str(max(1, round(self.src_w * p))))
+        self.h_var.set(str(max(1, round(self.src_h * p))))
+        self._updating = False
+        self.schedule_estimate()
+
+    # ---------- 格式 / 质量
+    def on_fmt_changed(self):
+        is_lossy = self.fmt_var.get() in ("JPG", "WebP")
+        self.quality_scale.configure(state="normal" if is_lossy else "disabled")
+        self.schedule_estimate()
+
+    def on_quality(self):
+        self.quality_label.configure(text=f"{int(self.quality_var.get())}%")
+        self.schedule_estimate()
+
+    # ---------- 估算与缩略
+    def schedule_estimate(self):
+        if self._est_job is not None:
+            self.win.after_cancel(self._est_job)
+        self._est_job = self.win.after(180, self.refresh_estimate)
+
+    def _target_size(self):
+        w = self._parse(self.w_var.get()) or self.src_w
+        h = self._parse(self.h_var.get()) or self.src_h
+        return max(1, w), max(1, h)
+
+    def _render_target(self, tw, th):
+        return resize_preview(self.src, (tw, th), Image.LANCZOS)
+
+    def _encode(self, target):
+        """按当前格式/质量编码到 BytesIO，返回字节数。"""
+        import io
+        buf = io.BytesIO()
+        fmt = self.fmt_var.get()
+        q = int(self.quality_var.get())
+        if fmt == "JPG":
+            bg = Image.new("RGB", target.size, (255, 255, 255))
+            bg.paste(target, (0, 0), target)
+            bg.save(buf, format="JPEG", quality=q, optimize=True)
+        elif fmt == "PNG":
+            target.save(buf, format="PNG", optimize=True)
+        else:
+            target.save(buf, format="WebP", quality=q, method=6)
+        return buf.tell()
+
+    def refresh_estimate(self):
+        if self.src is None:
+            return
+        tw, th = self._target_size()
+        target = self._render_target(tw, th)
+        try:
+            nbytes = self._encode(target)
+        except Exception as e:
+            self.result_var.set(f"估算失败：{type(e).__name__}")
+            return
+        ratio = (tw * 100.0 / self.src_w) if self.src_w else 0
+        self.result_var.set(
+            f"{tw} × {th} px    缩放比 {ratio:.0f}%    约 {human_size(nbytes)}")
+        try:
+            box = fit_box(target.size, self.PREVIEW_BOX)
+            thumb = resize_preview(target, box)
+            self._prev_photo = ImageTk.PhotoImage(thumb)
+            cw, ch = self.PREVIEW_BOX
+            self.prev_canvas.delete("all")
+            self.prev_canvas.create_image(cw // 2, ch // 2, image=self._prev_photo)
+        except Exception:
+            pass
+
+    # ---------- 导出
+    def export_image(self):
+        if self.src is None:
+            return
+        tw, th = self._target_size()
+        target = self._render_target(tw, th)
+        stem = os.path.splitext(os.path.basename(self.src_path))[0]
+        ext = {"JPG": ".jpg", "PNG": ".png", "WebP": ".webp"}[self.fmt_var.get()]
+        default = f"{stem}_{tw}x{th}{ext}"
+        path = filedialog.asksaveasfilename(
+            title="导出处理后的图片", initialdir=os.path.dirname(self.src_path),
+            initialfile=default, defaultextension=ext,
+            filetypes=[(self.fmt_var.get(), "*" + ext), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            fmt = self.fmt_var.get()
+            q = int(self.quality_var.get())
+            if fmt == "JPG":
+                out = Image.new("RGB", target.size, (255, 255, 255))
+                out.paste(target, (0, 0), target)
+                out.save(path, format="JPEG", quality=q, optimize=True)
+            elif fmt == "PNG":
+                target.save(path, format="PNG", optimize=True)
+            else:
+                target.save(path, format="WebP", quality=q, method=6)
+            self.win.title(f"图片分辨率修改 - 已导出 {os.path.basename(path)}")
+            messagebox.showinfo("导出完成", f"已保存：\n{path}", parent=self.win)
+        except Exception as e:
+            messagebox.showerror("导出失败", f"{type(e).__name__}: {e}", parent=self.win)
+
+
+# ---------------------------------------------------------------- 版本信息
+APP_NAME = "图片分辨率检测修改工具"
+APP_VERSION = "v.2.0.1"
+APP_AUTHOR = "zohyrr（烟花易冷）"
+GITHUB_URL = "https://github.com/zohyrr"
+WINDOW_TITLE = f"{APP_NAME}{APP_VERSION}"
+
+# ---------------------------------------------------------------- 字体
+# 直接用系统字体，不随包携带字库（体积优先）。
+UI_FAMILY = "Microsoft YaHei UI"
+UI_FAMILY_BOLD = None   # 为 None 时靠 weight="bold" 合成粗体
+
+
+def ui_font(size, bold=False):
+    """统一的界面字体元组。"""
+    if bold and UI_FAMILY_BOLD:
+        return (UI_FAMILY_BOLD, size)
+    return (UI_FAMILY, size, "bold") if bold else (UI_FAMILY, size)
+
+
+# ---------------------------------------------------------------- 关于窗口
+class AboutWindow:
+    """关于页：软件图标 + 版本作者 + 操作方式说明。"""
+
+    TIPS = (
+        "选择文件夹或添加文件，列出分辨率、格式、色彩模式与体积。",
+        "点列头排序；双击行预览，可滚轮缩放、拖动平移、取色。",
+        "右键：默认程序打开、打开所在文件夹、复制分辨率/名称、调整分辨率。",
+        "「调整分辨率」设宽高或快捷比例，选格式与质量另存，不覆盖原图。",
+        "「分辨率汇总」按尺寸分组统计；「导出 CSV」导出全部记录。",
+    )
+    TIP_WRAP = 424    # 说明文字的换行宽度（像素）
+
+    def _open_homepage(self):
+        """作者名当链接用：点一下打开 GitHub 主页。"""
+        try:
+            webbrowser.open(GITHUB_URL)
+        except Exception:
+            pass
+
+    def __init__(self, master):
+        self.win = tk.Toplevel(master)
+        self.win.title("关于")
+        self.win.configure(bg="#ffffff")
+        self.win.resizable(False, False)
+        try:
+            self.win.transient(master)
+        except Exception:
+            pass
+
+        self._icon = None
+        body = tk.Frame(self.win, bg="#ffffff", padx=28, pady=20)
+        body.pack(fill="both", expand=True)
+
+        if HAS_PIL:
+            p = resource_path("app_icon.png")
+            if os.path.exists(p):
+                self._icon = ImageTk.PhotoImage(
+                    Image.open(p).convert("RGBA").resize((88, 88), Image.LANCZOS))
+                tk.Label(body, image=self._icon, bg="#ffffff").pack(pady=(0, 10))
+
+        tk.Label(body, text=APP_NAME, bg="#ffffff",
+                 font=ui_font(14, True)).pack()
+        meta = tk.Frame(body, bg="#ffffff")
+        meta.pack(pady=(6, 0))
+        tk.Label(meta, text=f"{APP_VERSION}    @2026    ", bg="#ffffff",
+                 fg="#5a6472", font=ui_font(9)).pack(side="left")
+        link = tk.Label(meta, text=APP_AUTHOR, bg="#ffffff", fg="#1a6ed8",
+                        font=(UI_FAMILY, 9, "underline"), cursor="hand2")
+        link.pack(side="left")
+        link.bind("<Button-1>", lambda _e: self._open_homepage())
+        link.bind("<Enter>", lambda _e: link.configure(fg="#0d4fa0"))
+        link.bind("<Leave>", lambda _e: link.configure(fg="#1a6ed8"))
+
+        tk.Frame(body, bg="#e3e7ed", height=1).pack(fill="x", pady=14)
+
+        tk.Label(body, text="操作方式", bg="#ffffff", anchor="w",
+                 font=ui_font(10, True)).pack(fill="x", pady=(0, 9))
+
+        tipbox = tk.Frame(body, bg="#ffffff")
+        tipbox.pack(fill="x")
+        tipbox.columnconfigure(1, weight=1)
+        for i, tip in enumerate(self.TIPS, 1):
+            tk.Label(tipbox, text=f"{i}.", bg="#ffffff", fg="#9aa4b2", width=2,
+                     anchor="ne", font=ui_font(9)).grid(
+                row=i - 1, column=0, sticky="ne", padx=(0, 2), pady=(0, 8))
+            tk.Label(tipbox, text=tip, bg="#ffffff", fg="#3b4452", anchor="w",
+                     justify="left", wraplength=self.TIP_WRAP,
+                     font=ui_font(9)).grid(
+                row=i - 1, column=1, sticky="w", pady=(0, 8))
+
+        ttk.Button(body, text="关闭", width=14, command=self.win.destroy).pack(pady=(16, 0))
+
+        self.win.update_idletasks()
+        w, h = self.win.winfo_width(), self.win.winfo_height()
+        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        self.win.geometry(f"+{max((sw - w) // 2, 0)}+{max((sh - h) // 2 - 60, 0)}")
+        self.win.lift()
+        try:
+            self.win.focus_set()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------- 主界面
 class App:
     def __init__(self, root):
@@ -687,14 +1075,38 @@ class App:
         self._board_cache = {}    # 棋盘格背景缓存
         self._canvas_box = None   # 图像在画布中的外接框
         self._previews = []       # 打开着的独立预览窗口
+        self._about_win = None    # 关于窗口（避免重复打开）
         self._sort_col = None
         self._sort_desc = False
         self._build_ui()
 
     # ---------------- UI
     def _build_ui(self):
-        self.root.title("图片分辨率检测工具")
+        self.root.title(WINDOW_TITLE)
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
+        self._set_app_icon()
+
+    def _set_app_icon(self):
+        """设置窗口图标：优先 iconphoto 多尺寸（高 DPI 下更清晰），ico 兜底。"""
+        self._icon_photos = []
+        png = resource_path("app_icon.png")
+        if HAS_PIL and os.path.exists(png):
+            try:
+                src = Image.open(png).convert("RGBA")
+                # 第一张作默认：48px 缩到任务栏 24px 是整数倍，边缘最干净
+                for s in (48, 64, 32, 16):
+                    ph = ImageTk.PhotoImage(src.resize((s, s), Image.LANCZOS))
+                    self._icon_photos.append(ph)
+                self.root.iconphoto(True, *self._icon_photos)
+            except Exception:
+                self._icon_photos = []
+        if not self._icon_photos:
+            try:
+                ico = resource_path("app_icon.ico")
+                if os.path.exists(ico):
+                    self.root.iconbitmap(ico)
+            except Exception:
+                pass
         try:
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
             w, h = min(int(sw * 0.82), 1500), min(int(sh * 0.82), 960)
@@ -711,12 +1123,12 @@ class App:
                 style.theme_use("clam")
         except Exception:
             pass
-        base = ("Microsoft YaHei UI", 9) if os.name == "nt" else ("Helvetica", 11)
+        base = ui_font(9)
         style.configure(".", font=base)
         style.configure("Treeview", rowheight=24, font=base)
-        style.configure("Treeview.Heading", font=(base[0], 9, "bold"))
-        style.configure("Title.TLabel", font=(base[0], 12, "bold"))
-        style.configure("Stat.TLabel", font=(base[0], 9))
+        style.configure("Treeview.Heading", font=ui_font(9, True))
+        style.configure("Title.TLabel", font=ui_font(12, True))
+        style.configure("Stat.TLabel", font=ui_font(9))
 
         # ---- 顶部：文件夹选择区
         top = ttk.Frame(self.root, padding=(12, 10, 12, 6))
@@ -744,9 +1156,21 @@ class App:
         self.export_btn.pack(side="left", padx=(0, 4))
         ttk.Button(bar, text="复制选中分辨率", command=self.copy_selected, width=16).pack(side="left", padx=4)
         ttk.Button(bar, text="分辨率汇总", command=self.show_summary, width=12).pack(side="left", padx=4)
+        ttk.Button(bar, text="调整分辨率", command=self.open_resizer, width=12).pack(side="left", padx=4)
         # 只有在"按分辨率筛选"时才显示，点击恢复全部
         self.clear_filter_btn = ttk.Button(bar, text="显示全部", command=self.clear_res_filter, width=24)
-        self.progress = ttk.Progressbar(bar, mode="determinate", length=260)
+        # 关于入口：放在进度条最右侧，不遮挡其他控件
+        self._about_icon = None
+        if HAS_PIL:
+            p = resource_path("icon_sliders.png")
+            if os.path.exists(p):
+                self._about_icon = ImageTk.PhotoImage(
+                    Image.open(p).resize((20, 20), Image.LANCZOS))
+                self._about_btn = ttk.Label(bar, image=self._about_icon, cursor="hand2")
+                self._about_btn.pack(side="right", padx=(10, 0))
+                self._about_btn.bind("<Button-1>", lambda e: self.show_about())
+
+        self.progress = ttk.Progressbar(bar, mode="determinate", length=240)
         self.progress.pack(side="right", padx=(8, 0))
         self.progress_var = tk.StringVar(value="等待选择文件夹")
         ttk.Label(bar, textvariable=self.progress_var, style="Stat.TLabel").pack(side="right", padx=6)
@@ -785,6 +1209,8 @@ class App:
         self.menu.add_command(label="打开所在文件夹", command=self.open_in_explorer)
         self.menu.add_separator()
         self.menu.add_command(label="复制分辨率", command=self.copy_selected)
+        self.menu.add_command(label="复制名称", command=self.copy_name)
+        self.menu.add_command(label="调整分辨率", command=self.open_resizer)
 
         # 右侧预览面板（先 pack 右侧，左侧表格再扩展填充剩余空间）
         right = ttk.Frame(body, width=344)
@@ -1094,7 +1520,9 @@ class App:
             v = row.get(col)
             if kind in ("int", "float"):
                 return float(v or 0)
-            return str(v or "").lower()
+            # 文本列按自然顺序：2.jpg 排在 10.jpg 前面
+            parts = re.split(r"(\d+)", str(v or "").lower())
+            return [(0, int(t)) if t.isdigit() else (1, t) for t in parts]
 
         self.view_rows.sort(key=key, reverse=self._sort_desc)
         iids = [r["_iid"] for r in self.view_rows if r.get("_iid")]
@@ -1266,15 +1694,7 @@ class App:
         board = self._board_cache.get(key)
         if board is not None:
             return board
-        w, h = size
-        board = Image.new("RGB", (w, h), (255, 255, 255))
-        d = ImageDraw.Draw(board)
-        dark = (223, 228, 234)
-        for y in range(0, h, cell):
-            for x in range(0, w, cell):
-                if ((x // cell) + (y // cell)) % 2:
-                    d.rectangle([x, y, min(x + cell - 1, w - 1), min(y + cell - 1, h - 1)],
-                                fill=dark)
+        board = checker_board(size, cell, (255, 255, 255), (223, 228, 234))
         if len(self._board_cache) > 12:
             self._board_cache.pop(next(iter(self._board_cache)))
         self._board_cache[key] = board
@@ -1384,10 +1804,14 @@ class App:
         if not row:
             return
         try:
+            import subprocess
             if os.name == "nt":
-                os.system(f'explorer /select,"{row["path"]}"')
+                # CREATE_NO_WINDOW：不弹 cmd 黑窗，直接唤起资源管理器
+                subprocess.Popen(
+                    ["explorer", f"/select,{row['path']}"],
+                    creationflags=0x08000000,
+                )
             else:
-                import subprocess
                 subprocess.Popen(["open", "-R", row["path"]])
         except Exception as e:
             messagebox.showerror("打开失败", str(e))
@@ -1400,6 +1824,33 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.status_var.set(f"已复制：{text}")
+
+    def copy_name(self):
+        row = self.current_row()
+        if not row:
+            return
+        text = row["name"]
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.status_var.set(f"已复制名称：{text}")
+
+    # ---------------- 关于
+    def show_about(self):
+        if getattr(self, "_about_win", None) is not None:
+            try:
+                if self._about_win.win.winfo_exists():
+                    self._about_win.win.lift()
+                    self._about_win.win.focus_set()
+                    return
+            except Exception:
+                pass
+        self._about_win = AboutWindow(self.root)
+
+    # ---------------- 单图缩放
+    def open_resizer(self):
+        row = self.current_row()
+        path = row["path"] if row and not row.get("error") else None
+        ResizeWindow(self.root, path)
 
     # ---------------- 统计
     def refresh_stats(self):
@@ -1517,19 +1968,67 @@ class App:
                     ])
             self.status_var.set(f"已导出：{path}")
             if messagebox.askyesno("导出完成", f"已保存 {len(self.view_rows)} 行记录。\n\n{path}\n\n是否打开所在文件夹？"):
-                os.system(f'explorer /select,"{path}"')
+                import subprocess
+                if os.name == "nt":
+                    subprocess.Popen(["explorer", f"/select,{path}"], creationflags=0x08000000)
+                else:
+                    subprocess.Popen(["open", "-R", path])
         except Exception as e:
             messagebox.showerror("导出失败", str(e))
 
 
-def main():
-    root = tk.Tk()
+def selftest():
+    """打包自检：跑一遍图像读写与预览合成链路，结果写到临时目录。
+
+    用 `程序名.exe --selftest` 触发，可确认打包后的 Pillow 编码器、预览合成
+    是否齐全（无控制台窗口，所以结果落盘）。
+    """
+    import tempfile
+    out = os.path.join(tempfile.gettempdir(), "imgres_selftest.txt")
+    lines = []
     try:
-        # Windows 高分屏清晰度
+        from PIL import Image as _Image, ImageDraw as _ImageDraw, __version__ as _pv
+        lines.append(f"Pillow {_pv}")
+        src = _Image.new("RGBA", (120, 90), (30, 120, 200, 160))
+        _ImageDraw.Draw(src).rectangle([10, 10, 60, 60], fill=(250, 200, 40, 255))
+        tmp = tempfile.mkdtemp()
+        for fmt, ext in (("PNG", "png"), ("JPEG", "jpg"), ("WEBP", "webp")):
+            p = os.path.join(tmp, "a." + ext)
+            src.convert("RGB").save(p, fmt)
+            with _Image.open(p) as im:
+                shot = im.convert("RGBA")
+            for mode in ("transparent", "original", "mix", "alpha"):
+                shot = apply_preview_mode(shot, mode, inplace=(mode != "alpha"))
+            board = checker_board((60, 45), 12, (255, 255, 255), (223, 228, 234))
+            board.paste(resize_preview(src, (60, 45)), (0, 0))
+            lines.append(f"{fmt} OK {board.size}")
+        try:
+            import webbrowser as _wb
+            _wb.get()                       # 能取到浏览器控制器即可，不真的打开
+            lines.append("webbrowser OK")
+        except Exception as e:
+            lines.append(f"webbrowser FAIL {type(e).__name__}")
+        lines.append("RESULT: OK")
+    except Exception as e:
+        lines.append(f"RESULT: FAIL {type(e).__name__}: {e}")
+    try:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    except Exception:
+        pass
+
+
+def main():
+    if "--selftest" in sys.argv:
+        selftest()
+        return
+    try:
+        # Windows 高分屏清晰度（必须在建窗之前）
         from ctypes import windll
         windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    root = tk.Tk()
     app = App(root)
     # 支持命令行/拖拽传入文件夹：程序启动即自动扫描
     if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
